@@ -30,51 +30,14 @@
       p.max = v;
       if (p.max < p.min) p.min = p.max;
     }
-    p.value = clamp(p.value, p.min, p.max);
-    // Widths must remain strictly positive.
-    if (name === 'fwhm' && p.value <= 0) {
-      p.min = Math.max(p.min, 1e-10);
+    // FWHM must always have a strictly positive lower bound.
+    if (name === 'fwhm') {
+      p.min = Math.max(p.min, 1e-11);
       p.max = Math.max(p.max, p.min);
-      p.value = Math.max(p.value, p.min);
     }
+    p.value = clamp(p.value, p.min, p.max);
     document.querySelectorAll('#components .component')[state.selected]?.click();
   }, true);
-
-  // Attach fit-region shading to each newly constructed Bokeh plot.
-  let lastPlot = null;
-  function attach() {
-    if (!state.plot || state.plot === lastPlot || !window.Bokeh) return;
-    lastPlot = state.plot;
-    const B = window.Bokeh;
-    const left = new B.BoxAnnotation({left: state.x[0], right: state.limits[0], fill_color:'#000000', fill_alpha:0.5, line_alpha:0, level:'overlay'});
-    const right = new B.BoxAnnotation({left: state.limits[1], right:state.x[state.x.length-1], fill_color:'#000000', fill_alpha:0.5, line_alpha:0, level:'overlay'});
-    state.plot.add_layout(left);
-    state.plot.add_layout(right);
-    state.plot.change.emit();
-    const sources = state.sources;
-    let busy = false;
-    const update = () => {
-      if (busy) return;
-      busy = true;
-      left.right = state.limits[0];
-      right.left = state.limits[1];
-      // Keep handles near the middle of the visible data, not at the bottom.
-      const ymin = Math.min(...state.y), ymax = Math.max(...state.y);
-      sources.limits.data = {x:[...state.limits], y:[(ymin+ymax)/2,(ymin+ymax)/2]};
-      busy = false;
-    };
-    sources.limits.change.connect(() => {
-      if (busy) return;
-      queueMicrotask(update);
-    });
-    for (const id of ['xmin','xmax']) document.getElementById(id).addEventListener('change', () => queueMicrotask(update));
-    update();
-  }
-  const observer = new MutationObserver(() => queueMicrotask(attach));
-  observer.observe(document.getElementById('plot'), {childList:true});
-  document.getElementById('sample').addEventListener('click', () => setTimeout(attach, 100));
-  document.getElementById('file').addEventListener('change', () => setTimeout(attach, 200));
-  attach();
 
   // Reject invalid FWHM edits before the original input handler runs.
   document.getElementById('parameters').addEventListener('change', event => {
