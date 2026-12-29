@@ -9,12 +9,12 @@
 <h2>Data</h2><div id="drop" tabindex="0">Drop an XY text file here<br><small>or <label class="link" for="file">browse your computer</label></small><input id="file" type="file" accept=".txt,.dat,.csv,.xy,text/plain" hidden></div>
 <button id="sample">Load sample data</button><p id="data-info" class="muted">No data loaded</p>
 <h2>Components</h2><label>Type <select id="kind"><option value="gaussian">Gaussian</option><option value="lorentzian">Lorentzian</option><option value="pseudo_voigt">Pseudo-Voigt</option><option value="constant">Constant background</option><option value="linear">Linear background</option></select></label>
-<button id="add">Add component</button><label class="check"><input type="checkbox" id="click-add"> Click plot to add</label>
+<button id="add">Add component</button>
 <div id="components"></div><button id="remove">Remove selected</button>
 <h2>Fit region</h2><div class="pair"><label>Min <input id="xmin" type="number" step="any"></label><label>Max <input id="xmax" type="number" step="any"></label></div>
-<p class="muted">Use the Bokeh toolbar to pan, zoom, or reset. Select the point-edit tool to drag a peak marker. Drag the fit-limit markers to change the fitting range.</p>
+
 </aside><section><h2>Experimental data and model</h2><div id="plot"></div><p id="status" role="status">Load an XY file to begin.</p>
 <div class="actions"><button id="fit" class="primary">Fit data</button><button id="reset-view">Reset view</button><button id="copy">Copy BRIXS code</button></div>
 <h2>Generated BRIXS Python</h2><textarea id="code" readonly spellcheck="false"></textarea>
-</section><aside><h2>Selected parameters</h2><div id="parameters"><p class="muted">Select a component.</p></div><h2>Fit results</h2><div id="results" class="muted">Not fitted yet.</div><p class="muted">This browser fit uses bounded numerical least squares. It is not lmfit and does not yet support parameter expressions, reference spectra, or simultaneous fits.</p></aside></main>
-<script src="app.js"></script><script src="brixs_fitting_patch.js"></script></body></html>
+</section><aside><h2>Selected parameters</h2><div id="parameters"><p class="muted">Select a component.</p></div><h2>Fit results</h2><div id="results" class="muted">Not fitted yet.</div></aside></main>
+<script src="app.js"></script></body></html>

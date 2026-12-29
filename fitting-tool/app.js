@@ -74,13 +74,31 @@ function renderParameters(){
     const row=document.createElement('div');row.className='row';const title=document.createElement('span');title.textContent=name;row.append(title);
     for(const key of ['value','step','min','max']){
       const input=document.createElement('input');input.type='text';input.value=fmt(p[key]);input.title=`${name} ${key}`;
-      input.addEventListener('change',()=>{
-        const v=/^\+?inf(inity)?$/i.test(input.value)?Infinity:/^-inf(inity)?$/i.test(input.value)?-Infinity:Number(input.value);
-        if(Number.isNaN(v)||(!Number.isFinite(v)&&key!=='min'&&key!=='max')){input.value=fmt(p[key]);setStatus('Invalid parameter value.');return;}
-        const old=p[key];p[key]=v;
-        if(p.min>p.max||p.step<=0||p.value<p.min||p.value>p.max||(name==='fwhm'&&p.value<=0)){p[key]=old;input.value=fmt(old);setStatus('Parameter must satisfy its bounds and width/step must be positive.');return;}
-        refreshPlot();updateCode();
-      });row.append(input);
+        input.addEventListener('change',()=>{
+          const raw=input.value.trim();
+          const v=/^\+?inf(inity)?$/i.test(raw)?Infinity:/^-inf(inity)?$/i.test(raw)?-Infinity:Number(raw);
+          if(!raw || Number.isNaN(v) || (!Number.isFinite(v) && key!=='min' && key!=='max')){
+            input.value=fmt(p[key]);setStatus('Invalid parameter value.');return;
+          }
+          if(key==='value' && name==='fwhm' && (!Number.isFinite(v) || v<=0)){
+            input.value=fmt(p.value);setStatus('Error: FWHM must be greater than zero.');return;
+          }
+          if(key==='step' && (!Number.isFinite(v) || v<=0)){
+            input.value=fmt(p.step);setStatus('Step must be greater than zero.');return;
+          }
+          if(key==='min' || key==='max'){
+            p[key]=name==='fwhm' && key==='min' ? Math.max(v,1e-11) : v;
+            if(p.min>p.max){if(key==='min')p.max=p.min;else p.min=p.max;}
+            if(name==='fwhm'){
+              p.min=Math.max(p.min,1e-11);
+              p.max=Math.max(p.max,p.min);
+            }
+            p.value=clamp(p.value,p.min,p.max);
+          }else if(v<p.min || v>p.max){
+            input.value=fmt(p[key]);setStatus('Value must be within its bounds.');return;
+          }else p[key]=v;
+          renderParameters();refreshPlot();
+        });row.append(input);
     }host.append(row);
   }
 }
@@ -96,8 +114,9 @@ function refreshPlot(){
   state.sources.total.data={x,y:x.map(modelAt)};
   state.sources.selected.data=components[state.selected]?{x,y:x.map(t=>profile(components[state.selected],t))}:{x:[],y:[]};
   state.sources.marker.data=markerData();
-  state.sources.limits.data={x:[...state.limits],y:[state.y.length?Math.min(...state.y):0,state.y.length?Math.min(...state.y):0]};
   state.syncing=false;
+  state.sources.left.location=state.limits[0];
+  state.sources.right.location=state.limits[1];
   updateCode();
 }
 function updateLimits(lo,hi){
@@ -112,23 +131,16 @@ function buildPlot(){
   const total=new B.ColumnDataSource({data:{x:state.x,y:state.x.map(modelAt)}});
   const selected=new B.ColumnDataSource({data:{x:[],y:[]}});
   const marker=new B.ColumnDataSource({data:{x:[],y:[]}});
-  const limits=new B.ColumnDataSource({data:{x:[...state.limits],y:[0,0]}});
   plot.line({field:'x'},{field:'y'},{source:experimental,line_color:'#334155',line_width:1,legend_label:'Data'});
   plot.line({field:'x'},{field:'y'},{source:total,line_color:'#dc2626',line_width:2.5,legend_label:'Total model'});
   plot.line({field:'x'},{field:'y'},{source:selected,line_color:'#0a86ba',line_width:2,line_dash:'dashed',legend_label:'Selected component'});
   const peakRenderer=plot.scatter({field:'x'},{field:'y'},{source:marker,size:15,fill_color:'#0a86ba',line_color:'white'});
-  const limitRenderer=plot.scatter({field:'x'},{field:'y'},{source:limits,size:13,marker:'diamond',fill_color:'#e69a19',line_color:'#8a4e00'});
   const peakTool=new B.PointDrawTool({renderers:[peakRenderer],add:false});
-  const limitTool=new B.PointDrawTool({renderers:[limitRenderer],add:false});
-  plot.add_tools(peakTool,limitTool);plot.toolbar.active_tap=peakTool;
-  // Bokeh's tap event adds a component when click-to-add is enabled.
-  if(typeof plot.on_event==='function' && B.Tap){
-    plot.on_event(B.Tap,event=>{if($('click-add').checked && Number.isFinite(event.x) && Number.isFinite(event.y))addComponent(event.x,event.y);});
-  }
+  plot.add_tools(peakTool);plot.toolbar.active_tap=peakTool;
   const left=new B.Span({location:state.limits[0],dimension:'height',line_color:'#c84a39',line_dash:'dashed',line_width:2});
   const right=new B.Span({location:state.limits[1],dimension:'height',line_color:'#c84a39',line_dash:'dashed',line_width:2});
   plot.add_layout(left);plot.add_layout(right);
-  state.sources={experimental,total,selected,marker,limits,left,right};state.plot=plot;
+  state.sources={experimental,total,selected,marker,left,right};state.plot=plot;
   marker.change.connect(()=>{
     if(state.syncing)return;const c=state.components[state.selected];if(!c||!c.p.center||!marker.data.x.length)return;
     const x=Number(marker.data.x[0]),y=Number(marker.data.y[0]);if(!Number.isFinite(x)||!Number.isFinite(y))return;
@@ -136,10 +148,6 @@ function buildPlot(){
     const other=modelAt(c.p.center.value)-profile(c,c.p.center.value);
     c.p.amp.value=clamp(Math.max(0,y-other),c.p.amp.min,c.p.amp.max);
     renderParameters();refreshPlot();
-  });
-  limits.change.connect(()=>{
-    if(state.syncing||limits.data.x.length!==2)return;
-    const [a,b]=limits.data.x.map(Number);if(updateLimits(Math.min(a,b),Math.max(a,b))){left.location=state.limits[0];right.location=state.limits[1];}
   });
   $('plot').replaceChildren();B.Plotting.show(plot,'#plot');refreshPlot();
 }
@@ -171,6 +179,16 @@ function solve(A,b){
 function fitData(){
   if(!state.x.length||!state.components.length){setStatus('Load data and add a component first.');return;}
   const indices=state.x.map((x,i)=>x>=state.limits[0]&&x<=state.limits[1]?i:-1).filter(i=>i>=0);
+  // Prevent a fitted peak from becoming narrower than the sampled data can resolve.
+  const spacing=state.x.slice(1).map((x,i)=>x-state.x[i]).sort((a,b)=>a-b);
+  const widthFloor=Math.max(2*spacing[Math.floor(spacing.length/2)],(state.x.at(-1)-state.x[0])/1000,1e-11);
+  for(const c of state.components){
+    if(!c.p.fwhm)continue;
+    const p=c.p.fwhm;
+    p.min=Math.max(p.min,widthFloor);
+    p.max=Math.max(p.max,p.min);
+    p.value=clamp(p.value,p.min,p.max);
+  }
   const pars=state.components.flatMap(c=>Object.values(c.p));
   if(indices.length<=pars.length){setStatus('Not enough data points within the fit limits.');return;}
   const xs=indices.map(i=>state.x[i]),ys=indices.map(i=>state.y[i]);
