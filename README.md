@@ -1,54 +1,32 @@
-# brixs.tools
+# BRIXS browser plotting library comparison
 
-A small, static landing page for future BRIXS browser tools.
+These two **experimental pages** compare Plotly.js and BokehJS before replacing
+the current custom SVG plotting implementation. Both load the same synthetic
+`sample_xy.txt` file and display an experimental spectrum plus a Gaussian.
 
-## Repository structure
+## Deploy
 
-```text
-index.html                 # brixs.tools landing page
-style.css                  # landing page styles
-.nojekyll                  # GitHub Pages configuration
-fitting-tool/
-    index.html             # browser fitting constructor
-    style.css
-    app.js
-    test.txt               # sample experimental XY data
-    tests.js               # numerical and parsing tests
-```
+For a quick test, upload the contents of this folder into `plot-library-test/`
+in your existing `brixs.tools` GitHub Pages repository. Then visit:
 
-## Publish with GitHub Pages
+- `https://YOUR_USERNAME.github.io/brixs.tools/plot-library-test/`
+- `.../plot-library-test/plotly.html`
+- `.../plot-library-test/bokeh.html`
 
-1. Create a repository, for example `brixs.tools`.
-2. Upload the **contents** of this package to the repository root on `main`.
-3. Go to **Settings > Pages**.
-4. Under **Build and deployment**, choose **Deploy from a branch**.
-5. Choose `main`, `/(root)`, and save.
-6. GitHub Pages will provide the site URL. For a normal project repository it
-   is `https://YOUR_USERNAME.github.io/brixs.tools/`.
-7. The fitting tool will be at `https://YOUR_USERNAME.github.io/brixs.tools/fitting-tool/`.
+No build is required, but internet access is needed to load libraries from CDNs.
 
-If you later use a custom domain such as `brixs.tools`, configure DNS and
-**Settings > Pages > Custom domain** separately. Naming the repository
-`brixs.tools` does not register or configure the domain.
+## Compare
 
-## Test locally
+1. Zoom with the mouse wheel, then use the plot toolbar to pan and reset.
+2. Click the Gaussian curve (Plotly) or select the point-edit tool (Bokeh).
+3. Drag the blue Gaussian marker and check whether the curve updates.
+4. Edit FWHM in the input field.
+5. Note whether marker dragging conflicts with pan/zoom.
+6. Open browser developer tools (Console) if a library reports an error.
 
-```bash
-python -m http.server 8000
-```
+This is a **technology spike**, not a replacement fitting tool. It deliberately
+omits the full component list, background handling, fit limits, and code export.
 
-Open `http://localhost:8000/`, click **Fitting tool**, then load `test.txt`.
-To run the non-UI tests: `node fitting-tool/tests.js`.
-
-## Add another tool
-
-1. Create a folder such as `normalization-tool/` containing `index.html`.
-2. Add another card to the `catalog` section in the root `index.html`, with
-   `href="./normalization-tool/"`.
-3. Update the count next to **Available tools**.
-
-## Prototype limitation
-
-The fitting tool constructs a model and exports BRIXS Python code. It does not
-run nonlinear fitting inside the browser yet. Uploaded user files remain local;
-`fitting-tool/test.txt` is deliberately public as part of this repository.
+Plotly uses a CDN-pinned version 4.1.1 and BokehJS uses 3.8.0. Their APIs may
+change. The Bokeh page exercises the standalone JS plotting API and PointDrawTool;
+this interaction is more version-sensitive and needs browser verification.
