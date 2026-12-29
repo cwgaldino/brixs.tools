@@ -46,8 +46,8 @@
     if (!state.plot || state.plot === lastPlot || !window.Bokeh) return;
     lastPlot = state.plot;
     const B = window.Bokeh;
-    const left = new B.BoxAnnotation({left: null, right: state.limits[0], fill_color:'#8093a8', fill_alpha:0.24, line_alpha:0, level:'overlay'});
-    const right = new B.BoxAnnotation({left: state.limits[1], right:null, fill_color:'#8093a8', fill_alpha:0.24, line_alpha:0, level:'overlay'});
+    const left = new B.BoxAnnotation({left: state.x[0], right: state.limits[0], fill_color:'#000000', fill_alpha:0.5, line_alpha:0, level:'overlay'});
+    const right = new B.BoxAnnotation({left: state.limits[1], right:state.x[state.x.length-1], fill_color:'#000000', fill_alpha:0.5, line_alpha:0, level:'overlay'});
     state.plot.add_layout(left);
     state.plot.add_layout(right);
     state.plot.change.emit();
@@ -76,9 +76,30 @@
   document.getElementById('file').addEventListener('change', () => setTimeout(attach, 200));
   attach();
 
+  // Reject invalid FWHM edits before the original input handler runs.
+  document.getElementById('parameters').addEventListener('change', event => {
+    const input = event.target;
+    const row = input.closest('.row');
+    if (!row || row.querySelector('span')?.textContent !== 'fwhm') return;
+    const inputs = [...row.querySelectorAll('input')];
+    if (inputs.indexOf(input) !== 0) return; // Value column only.
+    const proposed = Number(input.value);
+    if (Number.isFinite(proposed) && proposed > 0) return;
+    event.stopImmediatePropagation();
+    const current = state.components[state.selected]?.p.fwhm?.value;
+    if (current !== undefined) input.value = String(current);
+    input.setCustomValidity('FWHM must be greater than zero.');
+    input.reportValidity();
+    setTimeout(() => input.setCustomValidity(''), 100);
+    document.getElementById('status').textContent = 'Error: FWHM must be greater than zero.';
+  }, true);
+
   // Remove the unused click-to-add option, but leave the normal Add button.
   const clickAdd = document.getElementById('click-add');
   if (clickAdd) {
+    const style = document.createElement('style');
+    style.textContent = '#click-add, label:has(> #click-add) {display:none!important}';
+    document.head.append(style);
     clickAdd.checked = false;
     clickAdd.closest('label')?.remove();
   }
