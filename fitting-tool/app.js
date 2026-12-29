@@ -1,174 +1,228 @@
 'use strict';
-// Pure numerical and file functions are also exercised by tests.js in Node.
-const TYPES = {
-  gaussian: {names:['amp','center','fwhm'], bounds:{amp:[0,Infinity],fwhm:[Number.EPSILON,Infinity]}},
-  lorentzian: {names:['amp','center','fwhm'], bounds:{amp:[0,Infinity],fwhm:[Number.EPSILON,Infinity]}},
-  pseudo_voigt: {names:['amp','center','fwhm','eta'], bounds:{amp:[0,Infinity],fwhm:[Number.EPSILON,Infinity],eta:[0,1]}},
-  linear: {names:['value'],bounds:{}}, constant: {names:['value'],bounds:{}}
-};
+const $ = id => document.getElementById(id);
+const state = {x:[], y:[], filename:'', components:[], selected:-1, limits:[0,1], plot:null, sources:null, syncing:false};
+const fmt = v => Number.isFinite(v) ? Number(v.toPrecision(9)).toString() : (v < 0 ? '-inf' : 'inf');
+const clamp = (v,lo,hi) => Math.max(lo,Math.min(hi,v));
 function parseXY(text) {
   const rows=[];
-  for (const [i,line] of text.split(/\r?\n/).entries()) {
-    const clean=line.trim();
-    if (!clean || clean.startsWith('#') || clean.startsWith('//')) continue;
-    const cells=clean.split(/[\s,;]+/).filter(Boolean);
-    if (cells.length<2) throw Error(`Line ${i+1}: expected two columns.`);
-    const a=Number(cells[0]), b=Number(cells[1]);
-    if (!Number.isFinite(a)||!Number.isFinite(b)) throw Error(`Line ${i+1}: invalid numeric data.`);
-    rows.push([a,b]);
+  for (const line of text.split(/\r?\n/)) {
+    const s=line.trim(); if (!s || /^[#;%]/.test(s)) continue;
+    const parts=s.split(/[\s,;]+/).filter(Boolean);
+    if (parts.length < 2) continue;
+    const x=Number(parts[0]), y=Number(parts[1]);
+    if (Number.isFinite(x) && Number.isFinite(y)) rows.push([x,y]);
   }
-  if (rows.length<2) throw Error('At least two XY data rows are required.');
+  if (rows.length < 3) throw Error('Expected at least three valid numeric XY rows.');
   rows.sort((a,b)=>a[0]-b[0]);
-  if (rows[0][0]===rows.at(-1)[0]) throw Error('The x range must be nonzero.');
+  for(let i=1;i<rows.length;i++) if(rows[i][0]===rows[i-1][0]) throw Error('Duplicate x values are not supported.');
   return {x:rows.map(r=>r[0]),y:rows.map(r=>r[1])};
 }
-function evaluate(e,x) {
-  const p=e.p, d=x-(p.center||0), w=p.fwhm;
-  switch(e.kind) {
-    case 'gaussian': return p.amp*Math.exp(-4*Math.LN2*d*d/(w*w));
-    case 'lorentzian': return p.amp*w*w/(w*w+4*d*d);
-    case 'pseudo_voigt': return p.amp*(p.eta*w*w/(w*w+4*d*d)+(1-p.eta)*Math.exp(-4*Math.LN2*d*d/(w*w)));
-    case 'linear': return p.value*x;
-    case 'constant': return p.value;
-  }
-  return 0;
+function param(value,min=-Infinity,max=Infinity,step=0.1){return {value,min,max,step};}
+function makeComponent(kind,x,y){
+  const span=state.x.length?state.x.at(-1)-state.x[0]:10;
+  const width=Math.max(span/10,1e-6);
+  const baseline=state.y.length?Math.min(...state.y):0;
+  const height=state.y.length?Math.max(...state.y)-baseline:1;
+  const p={};
+  if(['gaussian','lorentzian','pseudo_voigt'].includes(kind)){
+    p.amp=param(Math.max(0,y-baseline),0,Infinity,height/20||0.1);
+    p.center=param(x,-Infinity,Infinity,width/10);
+    p.fwhm=param(width,Math.max(width*1e-5,1e-10),Infinity,width/10);
+    if(kind==='pseudo_voigt')p.mix=param(0.5,0,1,0.05);
+  }else if(kind==='constant') p.value=param(baseline);
+  else {p.value=param(baseline);p.slope=param(0);}
+  return {kind,p};
 }
-function fmt(n) {return String(Number(Number(n).toPrecision(8)));}
-function pythonCode(entries, limits) {
-  const lines=['model = Model()', ''];
-  for(const e of entries){
-    const args=[];
-    for(const name of TYPES[e.kind].names){
-      args.push(`${name}=${fmt(e.p[name])}`);
-      for(const [side,k] of [['min',0],['max',1]]) if(Number.isFinite(e.bounds[name][k])) args.push(`${name}_${side}=${fmt(e.bounds[name][k])}`);
-    }
-    lines.push(`model.${e.kind}.add(${args.join(', ')})`);
-  }
-  lines.push('',`result = model.fit(x=s.x, y=s.y, limits=(${fmt(limits[0])}, ${fmt(limits[1])}))`);
-  return lines.join('\n');
+function profile(c,x){
+  const p=c.p, get=k=>p[k].value;
+  if(c.kind==='constant')return get('value');
+  if(c.kind==='linear')return get('value')+get('slope')*x;
+  const u=(x-get('center'))/get('fwhm');
+  const gauss=Math.exp(-4*Math.log(2)*u*u),lorentz=1/(1+4*u*u);
+  if(c.kind==='gaussian')return get('amp')*gauss;
+  if(c.kind==='lorentzian')return get('amp')*lorentz;
+  return get('amp')*((1-get('mix'))*gauss+get('mix')*lorentz);
 }
-if (typeof module!=='undefined' && module.exports) module.exports={parseXY,evaluate,pythonCode,TYPES};
-if (typeof document!=='undefined') {
-  const $=id=>document.getElementById(id), svg=$('plot');
-  const S={x:[],y:[],entries:[],selected:-1,limits:[0,1],view:[0,1],drag:null};
-  const box={l:60,r:875,t:25,b:468};
-  const NS='http://www.w3.org/2000/svg';
-  const node=(tag,attrs={},parent=svg)=>{const n=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n;};
-  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-  const xpos=x=>box.l+(x-S.view[0])/(S.view[1]-S.view[0])*(box.r-box.l);
-  const xval=px=>S.view[0]+(px-box.l)/(box.r-box.l)*(S.view[1]-S.view[0]);
-  let yr=[-1,1];
-  const ypos=y=>box.b-(y-yr[0])/(yr[1]-yr[0])*(box.b-box.t);
-  const yval=py=>yr[0]+(box.b-py)/(box.b-box.t)*(yr[1]-yr[0]);
-  function svgpoint(event){const p=svg.createSVGPoint();p.x=event.clientX;p.y=event.clientY;return p.matrixTransform(svg.getScreenCTM().inverse());}
-  function message(text){$('message').textContent=text;}
-  function load(text,name){
-    const d=parseXY(text); S.x=d.x;S.y=d.y;S.entries=[];S.selected=-1;
-    S.limits=[d.x[0],d.x.at(-1)];S.view=[...S.limits];
-    $('data-status').textContent=`${name}: ${d.x.length} points, x = ${fmt(d.x[0])} to ${fmt(d.x.at(-1))}`;
-    render();message('Data loaded. Choose a component and click the plot.');
+function modelAt(x){let s=0;for(const c of state.components)s+=profile(c,x);return s;}
+function setStatus(msg){$('status').textContent=msg;}
+function updateCode(){
+  const lines=['# Load the same XY file into x and y before running this code.','import brixs as br','from brixs.addons.fitting import Model','','s = br.Spectrum(x=x, y=y)','model = Model(s)'];
+  for(const c of state.components){
+    const args=Object.entries(c.p).map(([k,v])=>{
+      const a=[`${k}=${fmt(v.value)}`];if(Number.isFinite(v.min))a.push(`${k}_min=${fmt(v.min)}`);if(Number.isFinite(v.max))a.push(`${k}_max=${fmt(v.max)}`);return a.join(', ');
+    }).join(', ');
+    lines.push(`model.${c.kind}.add(${args})`);
   }
-  function defaultEntry(kind,x,y){
-    const width=(S.x.at(-1)-S.x[0])*0.1;
-    const bg=S.entries.reduce((s,e)=>s+(e.background?evaluate(e,x):0),0);
-    const p=kind==='linear'?{value:Math.abs(x)>1e-12?y/x:0}:kind==='constant'?{value:y}:
-      {amp:Math.max(0,y-bg),center:x,fwhm:width,...(kind==='pseudo_voigt'?{eta:0.5}:{})};
-    const bounds={};for(const name of TYPES[kind].names)bounds[name]=[...(TYPES[kind].bounds[name]||[-Infinity,Infinity])];
-    return {kind,p,bounds,steps:{},background:['constant','linear'].includes(kind)};
-  }
-  function addAt(x,y){if(!S.x.length){message('Load XY data first.');return;}
-    const kind=$('kind').value;S.entries.push(defaultEntry(kind,x,y));S.selected=S.entries.length-1;render();}
-  function total(x){return S.entries.reduce((v,e)=>v+evaluate(e,x),0);}
-  function background(x){return S.entries.reduce((v,e)=>v+(e.background?evaluate(e,x):0),0);}
-  function path(xs,fn){let d='';for(let i=0;i<xs.length;i++){const x=xpos(xs[i]),y=ypos(fn(xs[i],i));if(!Number.isFinite(x)||!Number.isFinite(y))continue;d+=(d?'L':'M')+x.toFixed(2)+' '+y.toFixed(2); }return d;}
-  function line(x1,y1,x2,y2,stroke='#ccd6e0',extra={}){node('line',{x1,y1,x2,y2,stroke,...extra});}
-  function renderPlot(){
-    svg.replaceChildren();if(!S.x.length){node('text',{x:80,y:80,fill:'#68788a'}).textContent='Upload test.txt or your own XY data.';return;}
-    const shown=S.x.map((x,i)=>[x,S.y[i]]).filter(p=>p[0]>=S.view[0]&&p[0]<=S.view[1]);
-    const ys=shown.map(p=>p[1]);for(const e of S.entries)for(const x of S.x.filter(v=>v>=S.view[0]&&v<=S.view[1]))ys.push(evaluate(e,x)+(!e.background?background(x):0));
-    for(const x of S.x.filter(v=>v>=S.view[0]&&v<=S.view[1]))ys.push(total(x));
-    let low=Math.min(...ys),high=Math.max(...ys);if(!Number.isFinite(low)||!Number.isFinite(high)){low=-1;high=1;}
-    const pad=Math.max((high-low)*.1,1e-5);yr=[low-pad,high+pad];
-    const defs=node('defs');const clip=node('clipPath',{id:'plot-clip'},defs);node('rect',{x:box.l,y:box.t,width:box.r-box.l,height:box.b-box.t},clip);
-    node('rect',{x:box.l,y:box.t,width:box.r-box.l,height:box.b-box.t,fill:'#fff',stroke:'#d5dfe9'});
-    for(let i=0;i<=5;i++){
-      const x=box.l+(box.r-box.l)*i/5, y=box.t+(box.b-box.t)*i/5;
-      line(x,box.t,x,box.b,'#e9eef4');line(box.l,y,box.r,y,'#e9eef4');
-      node('text',{x,y:box.b+20,'text-anchor':'middle',fill:'#596b80','font-size':12}).textContent=fmt(xval(x));
-      node('text',{x:box.l-8,y:y+4,'text-anchor':'end',fill:'#596b80','font-size':12}).textContent=fmt(yval(y));
-    }
-    node('text',{x:(box.l+box.r)/2,y:510,'text-anchor':'middle',fill:'#40536b'}).textContent='x';
-    node('path',{d:path(S.x,(_,i)=>S.y[i]),fill:'none',stroke:'#313b4a','stroke-width':1.2,'clip-path':'url(#plot-clip)'});
-    const colors=['#257cba','#9a6ac6','#25a27a','#b57c26','#c05d6d'];
-    S.entries.forEach((e,i)=>{
-      node('path',{d:path(S.x,x=>evaluate(e,x)+(e.background?0:background(x))),fill:'none',stroke:colors[i%colors.length],opacity:i===S.selected?1:.48,'stroke-width':i===S.selected?2.8:1.6,'pointer-events':'none','clip-path':'url(#plot-clip)'});
-    });
-    if(S.entries.length)node('path',{d:path(S.x,x=>total(x)),fill:'none',stroke:'#d63e43','stroke-width':2.5,'pointer-events':'none','clip-path':'url(#plot-clip)'});
-    for(const [i,x] of S.limits.entries()){
-      const a=i===0?box.l:xpos(x), b=i===0?xpos(x):box.r;
-      node('rect',{x:Math.min(a,b),y:box.t,width:Math.abs(b-a),height:box.b-box.t,fill:'#15283a','fill-opacity':.12,'pointer-events':'none','clip-path':'url(#plot-clip)'});
-      line(xpos(x),box.t,xpos(x),box.b,'#d02d35',{'stroke-dasharray':'7 5','stroke-width':2});
-      node('rect',{x:xpos(x)-8,y:box.t,width:16,height:box.b-box.t,fill:'transparent','data-drag':`limit${i}`,style:'cursor:ew-resize'});
-    }
-    if(S.selected>=0){const e=S.entries[S.selected],p=e.p;
-      const handles=[];
-      if('center' in p){handles.push(['center',p.center,p.amp+(e.background?0:background(p.center))]);
-        for(const sign of [-1,1]){const x=p.center+sign*p.fwhm/2;handles.push(['width',x,p.amp/2+(e.background?0:background(x))]);}}
-      else if(e.kind==='constant')handles.push(['constant',(S.view[0]+S.view[1])/2,p.value]);
-      else{const x=S.view[1]-(S.view[1]-S.view[0])*.1;handles.push(['linear',x,p.value*x]);}
-      for(const [name,x,y] of handles)node('circle',{cx:xpos(x),cy:ypos(y),r:7,fill:name==='width'?'#f1a335':'#267ed2',stroke:'white','stroke-width':2,'data-drag':name,style:'cursor:move'});
-    }
-    node('text',{x:box.r,y:18,'text-anchor':'end',fill:'#52687e','font-size':12}).textContent='Red: model and fitting limits';
-  }
-  function renderEntries(){const div=$('entries');div.replaceChildren();S.entries.forEach((e,i)=>{
-    const row=document.createElement('div');row.className='entry'+(i===S.selected?' active':'');row.textContent=`${i+1}. ${e.kind}`;row.onclick=()=>{S.selected=i;render();};
-    const label=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.checked=e.background;cb.onchange=event=>{event.stopPropagation();e.background=cb.checked;render();};
-    label.append(cb,document.createTextNode(' Background'));row.append(label);div.append(row);
-  });}
-  function renderParams(){const el=$('params');el.replaceChildren();if(S.selected<0){el.textContent='Select or add a component.';return;}
-    const e=S.entries[S.selected];const header=document.createElement('div');header.className='param-row param-head';
-    for(const t of ['Parameter','Value','Step','Min','Max']){const span=document.createElement('span');span.textContent=t;header.append(span);}el.append(header);
-    for(const name of TYPES[e.kind].names){const row=document.createElement('div');row.className='param-row';const label=document.createElement('span');label.textContent=name;row.append(label);
-      const [min,max]=e.bounds[name];const values=[e.p[name],e.steps[name]||(name==='eta'?.05:Math.max((S.x.at(-1)-S.x[0])*.01,.001)),min,max];
-      values.forEach((v,j)=>{const input=document.createElement('input');input.type=j>=2?'text':'number';input.step='any';input.value=Number.isFinite(v)?String(v):v<0?'-inf':'inf';input.title=['Value','Step','Minimum','Maximum'][j];if(j===0)input.step=String(values[1]);
-        input.onchange=()=>{try{const val=input.value.trim().toLowerCase()==='inf'?Infinity:input.value.trim().toLowerCase()==='-inf'?-Infinity:Number(input.value);
-          if(Number.isNaN(val)||(j<2&&!Number.isFinite(val))||(j===1&&val<=0))throw Error('Invalid number or step.');
-          if(j===0)e.p[name]=clamp(val,...e.bounds[name]);
-          else if(j===1){e.steps[name]=val;row.children[1].step=String(val);return;}
-          else {e.bounds[name][j-2]=val;if(e.bounds[name][0]>e.bounds[name][1])throw Error('Min cannot exceed max.');e.p[name]=clamp(e.p[name],...e.bounds[name]);}
-          render();}catch(err){message(err.message);renderParams();}};row.append(input);});el.append(row);
-    }
-  }
-  function render(){renderEntries();renderParams();renderPlot();$('fit-min').value=String(S.limits[0]);$('fit-max').value=String(S.limits[1]);$('code').value=pythonCode(S.entries,S.limits);}
-  function setLimit(i,v){const gap=(S.x.at(-1)-S.x[0])*1e-6;S.limits[i]=i===0?clamp(v,S.x[0],S.limits[1]-gap):clamp(v,S.limits[0]+gap,S.x.at(-1));render();}
-  $('upload').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{load(await file.text(),file.name);}catch(err){message(err.message);}};
-  $('sample').onclick=async()=>{try{const res=await fetch('test.txt');if(!res.ok)throw Error('Cannot load sample.');load(await res.text(),'test.txt');}catch(err){message(`${err.message} Use a local web server or upload test.txt manually.`);}};
-  $('add').onclick=()=>addAt(S.x.length?(S.x[0]+S.x.at(-1))/2:0,S.y.length?Math.max(...S.y)*.6:1);
-  $('remove').onclick=()=>{if(S.selected<0)return;S.entries.splice(S.selected,1);S.selected=Math.min(S.selected,S.entries.length-1);render();};
-  $('reset-view').onclick=()=>{if(S.x.length){S.view=[S.x[0],S.x.at(-1)];renderPlot();}};
-  $('fit-min').onchange=e=>{if(S.x.length&&Number.isFinite(Number(e.target.value)))setLimit(0,Number(e.target.value));};
-  $('fit-max').onchange=e=>{if(S.x.length&&Number.isFinite(Number(e.target.value)))setLimit(1,Number(e.target.value));};
-  $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('code').value);message('Python code copied.');}catch{ $('code').select();document.execCommand('copy');message('Select and copy the generated code.');}};
-  svg.addEventListener('pointerdown',e=>{if(!S.x.length)return;const pt=svgpoint(e),target=e.target.closest('[data-drag]');
-    if(target){S.drag={kind:target.dataset.drag};svg.setPointerCapture(e.pointerId);return;}
-    if(pt.x<box.l||pt.x>box.r||pt.y<box.t||pt.y>box.b)return;
-    if(e.shiftKey){S.drag={kind:'pan',start:pt.x,view:[...S.view]};svg.setPointerCapture(e.pointerId);return;}
-    if($('click-add').checked)addAt(xval(pt.x),yval(pt.y));
+  lines.push('',`result = model.fit(limits=(${fmt(state.limits[0])}, ${fmt(state.limits[1])}))`);
+  $('code').value=lines.join('\n');
+}
+function renderList(){
+  $('components').replaceChildren();
+  state.components.forEach((c,i)=>{
+    const b=document.createElement('button');b.className='component'+(i===state.selected?' active':'');
+    b.textContent=`${i+1}. ${c.kind.replace('_',' ')}`;
+    b.addEventListener('click',()=>select(i));$('components').append(b);
   });
-  svg.addEventListener('pointermove',e=>{if(!S.drag)return;const pt=svgpoint(e),x=xval(pt.x),y=yval(pt.y),kind=S.drag.kind;
-    if(kind.startsWith('limit')){setLimit(Number(kind.at(-1)),x);return;}
-    if(kind==='pan'){const span=S.drag.view[1]-S.drag.view[0],dx=(pt.x-S.drag.start)/(box.r-box.l)*span;const lo=S.x[0],hi=S.x.at(-1);let a=S.drag.view[0]-dx;a=clamp(a,lo,hi-span);S.view=[a,a+span];renderPlot();return;}
-    if(S.selected<0)return;const entry=S.entries[S.selected],p=entry.p;
-    if(kind==='center'){p.center=clamp(x,...entry.bounds.center);p.amp=clamp(y-(entry.background?0:background(p.center)),...entry.bounds.amp);}
-    else if(kind==='width')p.fwhm=clamp(Math.max(2*Math.abs(x-p.center),Number.EPSILON),...entry.bounds.fwhm);
-    else if(kind==='constant')p.value=clamp(y,...entry.bounds.value);
-    else if(kind==='linear'){const hx=S.view[1]-(S.view[1]-S.view[0])*.1;if(Math.abs(hx)>1e-12)p.value=clamp(y/hx,...entry.bounds.value);}
-    render();
-  });
-  svg.addEventListener('pointerup',()=>S.drag=null);svg.addEventListener('pointercancel',()=>S.drag=null);
-  svg.addEventListener('wheel',e=>{if(!S.x.length)return;e.preventDefault();const p=svgpoint(e),factor=e.deltaY>0?1.18:1/1.18,lo=S.x[0],hi=S.x.at(-1),full=hi-lo;
-    const span=clamp((S.view[1]-S.view[0])*factor,full/1000,full),focus=clamp((p.x-box.l)/(box.r-box.l),0,1);
-    let a=xval(p.x)-focus*span;a=clamp(a,lo,hi-span);S.view=[a,a+span];renderPlot();
-  },{passive:false});
-  render();
 }
+function select(i){state.selected=i;renderList();renderParameters();refreshPlot();}
+function renderParameters(){
+  const host=$('parameters');host.replaceChildren();const c=state.components[state.selected];
+  if(!c){host.textContent='Select a component.';return;}
+  const head=document.createElement('div');head.className='row head';
+  for(const s of ['Name','Value','Step','Min','Max']){const el=document.createElement('span');el.textContent=s;head.append(el);}host.append(head);
+  for(const [name,p] of Object.entries(c.p)){
+    const row=document.createElement('div');row.className='row';const title=document.createElement('span');title.textContent=name;row.append(title);
+    for(const key of ['value','step','min','max']){
+      const input=document.createElement('input');input.type='text';input.value=fmt(p[key]);input.title=`${name} ${key}`;
+      input.addEventListener('change',()=>{
+        const v=/^\+?inf(inity)?$/i.test(input.value)?Infinity:/^-inf(inity)?$/i.test(input.value)?-Infinity:Number(input.value);
+        if(Number.isNaN(v)||(!Number.isFinite(v)&&key!=='min'&&key!=='max')){input.value=fmt(p[key]);setStatus('Invalid parameter value.');return;}
+        const old=p[key];p[key]=v;
+        if(p.min>p.max||p.step<=0||p.value<p.min||p.value>p.max||(name==='fwhm'&&p.value<=0)){p[key]=old;input.value=fmt(old);setStatus('Parameter must satisfy its bounds and width/step must be positive.');return;}
+        refreshPlot();updateCode();
+      });row.append(input);
+    }host.append(row);
+  }
+}
+function markerData(){
+  const c=state.components[state.selected];
+  if(!c||!c.p.center)return {x:[],y:[]};
+  const x=c.p.center.value;return {x:[x],y:[modelAt(x)]};
+}
+function refreshPlot(){
+  if(!state.sources)return;
+  const x=state.x, components=state.components;
+  state.syncing=true;
+  state.sources.total.data={x,y:x.map(modelAt)};
+  state.sources.selected.data=components[state.selected]?{x,y:x.map(t=>profile(components[state.selected],t))}:{x:[],y:[]};
+  state.sources.marker.data=markerData();
+  state.sources.limits.data={x:[...state.limits],y:[state.y.length?Math.min(...state.y):0,state.y.length?Math.min(...state.y):0]};
+  state.syncing=false;
+  updateCode();
+}
+function updateLimits(lo,hi){
+  if(!Number.isFinite(lo)||!Number.isFinite(hi)||lo>=hi){setStatus('Fit min must be smaller than fit max.');return false;}
+  state.limits=[lo,hi];$('xmin').value=fmt(lo);$('xmax').value=fmt(hi);refreshPlot();return true;
+}
+function buildPlot(){
+  if(!window.Bokeh){setStatus('BokehJS failed to load. Check your internet connection.');return;}
+  const B=Bokeh;
+  const plot=B.Plotting.figure({title:'Spectrum and model',width:900,height:490,tools:'pan,wheel_zoom,box_zoom,reset,save',active_scroll:'wheel_zoom',x_axis_label:'x',y_axis_label:'Intensity'});
+  const experimental=new B.ColumnDataSource({data:{x:state.x,y:state.y}});
+  const total=new B.ColumnDataSource({data:{x:state.x,y:state.x.map(modelAt)}});
+  const selected=new B.ColumnDataSource({data:{x:[],y:[]}});
+  const marker=new B.ColumnDataSource({data:{x:[],y:[]}});
+  const limits=new B.ColumnDataSource({data:{x:[...state.limits],y:[0,0]}});
+  plot.line({field:'x'},{field:'y'},{source:experimental,line_color:'#334155',line_width:1,legend_label:'Data'});
+  plot.line({field:'x'},{field:'y'},{source:total,line_color:'#dc2626',line_width:2.5,legend_label:'Total model'});
+  plot.line({field:'x'},{field:'y'},{source:selected,line_color:'#0a86ba',line_width:2,line_dash:'dashed',legend_label:'Selected component'});
+  const peakRenderer=plot.scatter({field:'x'},{field:'y'},{source:marker,size:15,fill_color:'#0a86ba',line_color:'white'});
+  const limitRenderer=plot.scatter({field:'x'},{field:'y'},{source:limits,size:13,marker:'diamond',fill_color:'#e69a19',line_color:'#8a4e00'});
+  const peakTool=new B.PointDrawTool({renderers:[peakRenderer],add:false});
+  const limitTool=new B.PointDrawTool({renderers:[limitRenderer],add:false});
+  plot.add_tools(peakTool,limitTool);plot.toolbar.active_tap=peakTool;
+  // Bokeh's tap event adds a component when click-to-add is enabled.
+  if(typeof plot.on_event==='function' && B.Tap){
+    plot.on_event(B.Tap,event=>{if($('click-add').checked && Number.isFinite(event.x) && Number.isFinite(event.y))addComponent(event.x,event.y);});
+  }
+  const left=new B.Span({location:state.limits[0],dimension:'height',line_color:'#c84a39',line_dash:'dashed',line_width:2});
+  const right=new B.Span({location:state.limits[1],dimension:'height',line_color:'#c84a39',line_dash:'dashed',line_width:2});
+  plot.add_layout(left);plot.add_layout(right);
+  state.sources={experimental,total,selected,marker,limits,left,right};state.plot=plot;
+  marker.change.connect(()=>{
+    if(state.syncing)return;const c=state.components[state.selected];if(!c||!c.p.center||!marker.data.x.length)return;
+    const x=Number(marker.data.x[0]),y=Number(marker.data.y[0]);if(!Number.isFinite(x)||!Number.isFinite(y))return;
+    c.p.center.value=clamp(x,c.p.center.min,c.p.center.max);
+    const other=modelAt(c.p.center.value)-profile(c,c.p.center.value);
+    c.p.amp.value=clamp(Math.max(0,y-other),c.p.amp.min,c.p.amp.max);
+    renderParameters();refreshPlot();
+  });
+  limits.change.connect(()=>{
+    if(state.syncing||limits.data.x.length!==2)return;
+    const [a,b]=limits.data.x.map(Number);if(updateLimits(Math.min(a,b),Math.max(a,b))){left.location=state.limits[0];right.location=state.limits[1];}
+  });
+  $('plot').replaceChildren();B.Plotting.show(plot,'#plot');refreshPlot();
+}
+function refreshLimits(){if(state.sources){state.sources.left.location=state.limits[0];state.sources.right.location=state.limits[1];}}
+function loadData(text,name){
+  const parsed=parseXY(text);state.x=parsed.x;state.y=parsed.y;state.filename=name;
+  state.components=[];state.selected=-1;state.limits=[state.x[0],state.x.at(-1)];
+  $('data-info').textContent=`${name}: ${state.x.length} points, x = ${fmt(state.x[0])} to ${fmt(state.x.at(-1))}`;
+  $('xmin').value=fmt(state.limits[0]);$('xmax').value=fmt(state.limits[1]);
+  state.sources=null;renderList();renderParameters();buildPlot();updateCode();
+  $('results').textContent='Not fitted yet.';setStatus('Data loaded. Add components and adjust their parameters.');
+}
+function addComponent(x,y){
+  if(!state.x.length){setStatus('Load data first.');return;}
+  x ??= state.x[Math.floor(state.x.length/2)];
+  y ??= state.y[Math.floor(state.y.length/2)];
+  state.components.push(makeComponent($('kind').value,x,y));select(state.components.length-1);setStatus('Component added.');
+}
+function solve(A,b){
+  const n=b.length, a=A.map((row,i)=>[...row,b[i]]);
+  for(let k=0;k<n;k++){
+    let p=k;for(let i=k+1;i<n;i++)if(Math.abs(a[i][k])>Math.abs(a[p][k]))p=i;
+    if(Math.abs(a[p][k])<1e-20)return null;
+    [a[k],a[p]]=[a[p],a[k]];
+    const v=a[k][k];for(let j=k;j<=n;j++)a[k][j]/=v;
+    for(let i=0;i<n;i++)if(i!==k){const f=a[i][k];for(let j=k;j<=n;j++)a[i][j]-=f*a[k][j];}
+  }return a.map(r=>r[n]);
+}
+function fitData(){
+  if(!state.x.length||!state.components.length){setStatus('Load data and add a component first.');return;}
+  const indices=state.x.map((x,i)=>x>=state.limits[0]&&x<=state.limits[1]?i:-1).filter(i=>i>=0);
+  const pars=state.components.flatMap(c=>Object.values(c.p));
+  if(indices.length<=pars.length){setStatus('Not enough data points within the fit limits.');return;}
+  const xs=indices.map(i=>state.x[i]),ys=indices.map(i=>state.y[i]);
+  const values=()=>pars.map(p=>p.value);
+  const assign=v=>v.forEach((a,i)=>pars[i].value=a);
+  const prediction=()=>xs.map(modelAt);
+  const cost=pred=>pred.reduce((s,v,i)=>s+(ys[i]-v)**2,0);
+  let pred=prediction(),sse=cost(pred),lambda=1e-2,accepted=0;
+  for(let iter=0;iter<100;iter++){
+    const base=values(),m=pars.length,n=xs.length,J=Array.from({length:m},()=>new Float64Array(n));
+    for(let j=0;j<m;j++){
+      const p=pars[j],h=Math.max(Math.abs(base[j])*1e-5,Math.abs(p.step)*1e-4,1e-7);
+      const plus=clamp(base[j]+h,p.min,p.max),minus=clamp(base[j]-h,p.min,p.max);
+      if(plus===minus)continue;
+      p.value=plus;const yp=prediction();p.value=minus;const ym=prediction();p.value=base[j];
+      for(let i=0;i<n;i++)J[j][i]=(yp[i]-ym[i])/(plus-minus);
+    }
+    const A=Array.from({length:m},()=>Array(m).fill(0)),b=Array(m).fill(0);
+    for(let j=0;j<m;j++)for(let i=0;i<n;i++){
+      b[j]+=J[j][i]*(ys[i]-pred[i]);
+      for(let k=0;k<=j;k++)A[j][k]+=J[j][i]*J[k][i];
+    }
+    for(let j=0;j<m;j++){for(let k=0;k<j;k++)A[k][j]=A[j][k];A[j][j]+=lambda*(A[j][j]+1e-8);}
+    const delta=solve(A,b);if(!delta)break;
+    const candidate=base.map((v,j)=>clamp(v+delta[j],pars[j].min,pars[j].max));
+    assign(candidate);const trial=prediction(),next=cost(trial);
+    if(Number.isFinite(next)&&next<sse){const gain=sse-next;sse=next;pred=trial;accepted++;lambda=Math.max(1e-9,lambda/3);if(gain<1e-12*Math.max(1,sse))break;}
+    else{assign(base);lambda=Math.min(1e15,lambda*10);if(lambda>=1e15)break;}
+  }
+  const mean=ys.reduce((a,b)=>a+b,0)/ys.length;
+  const tss=ys.reduce((s,y)=>s+(y-mean)**2,0);
+  $('results').textContent=`Points: ${xs.length}\nParameters: ${pars.length}\nAccepted steps: ${accepted}\nSSE: ${fmt(sse)}\nRMSE: ${fmt(Math.sqrt(sse/xs.length))}\nR²: ${tss>0?fmt(1-sse/tss):'n/a'}`;
+  renderParameters();refreshPlot();setStatus(accepted?'Fit completed. Inspect the result and parameters.':'Fit did not improve the initial model.');
+}
+$('file').addEventListener('change',async e=>{const file=e.target.files[0];if(file)try{loadData(await file.text(),file.name);}catch(err){setStatus(err.message);}e.target.value='';});
+const drop=$('drop');
+for(const target of [drop,document.body]){
+  target.addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();drop.classList.add('over');}});
+  target.addEventListener('drop',async e=>{if(!e.dataTransfer?.files.length)return;e.preventDefault();e.stopPropagation();drop.classList.remove('over');const file=e.dataTransfer.files[0];try{loadData(await file.text(),file.name);}catch(err){setStatus(err.message);}});
+  target.addEventListener('dragleave',e=>{if(e.target===drop)drop.classList.remove('over');});
+}
+$('sample').addEventListener('click',()=>{
+  const x=Array.from({length:500},(_,i)=>-4+14*i/499);
+  const y=x.map((t,i)=>0.12+0.025*t+0.8*Math.exp(-4*Math.log(2)*(t/0.9)**2)+2.9*Math.exp(-4*Math.log(2)*((t-4)/1.2)**2)+0.04*Math.sin(i*7));
+  loadData(x.map((t,i)=>`${t} ${y[i]}`).join('\n'),'synthetic sample');
+});
+$('add').addEventListener('click',()=>addComponent());
+$('remove').addEventListener('click',()=>{if(state.selected<0)return;state.components.splice(state.selected,1);state.selected=Math.min(state.selected,state.components.length-1);renderList();renderParameters();refreshPlot();});
+for(const id of ['xmin','xmax'])$(id).addEventListener('change',()=>{if(updateLimits(Number($('xmin').value),Number($('xmax').value)))refreshLimits();});
+$('fit').addEventListener('click',fitData);
+$('reset-view').addEventListener('click',()=>{if(state.x.length)buildPlot();});
+$('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('code').value);setStatus('BRIXS code copied.');}catch{ $('code').select();setStatus('Select and copy the generated code manually.');}});
+// Keep the plotting API available for lightweight browser-console tests.
+window.BRIXSTool={parseXY,profile,fitData,state,loadData};
+updateCode();

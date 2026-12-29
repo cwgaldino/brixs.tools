@@ -1,32 +1,40 @@
-# BRIXS browser plotting library comparison
+# brixs.tools
 
-These two **experimental pages** compare Plotly.js and BokehJS before replacing
-the current custom SVG plotting implementation. Both load the same synthetic
-`sample_xy.txt` file and display an experimental spectrum plus a Gaussian.
+A minimal static website for GitHub Pages. No build process or backend.
 
-## Deploy
+## Publish
 
-For a quick test, upload the contents of this folder into `plot-library-test/`
-in your existing `brixs.tools` GitHub Pages repository. Then visit:
+Upload the **contents** of this directory to the root of your GitHub repository.
+In Settings > Pages choose Deploy from a branch, `main`, `/(root)`.
 
-- `https://YOUR_USERNAME.github.io/brixs.tools/plot-library-test/`
-- `.../plot-library-test/plotly.html`
-- `.../plot-library-test/bokeh.html`
+- `/index.html`: simple landing page.
+- `/fitting-tool/index.html`: fitting tool interface.
+- `/fitting-tool/app.js`: parsing, plotting, model editing and numerical fit.
+- `/fitting-tool/style.css`: layout.
+- `/.nojekyll`: disable Jekyll processing.
 
-No build is required, but internet access is needed to load libraries from CDNs.
+## Try it
 
-## Compare
+1. Open the fitting tool and choose **Load sample data**, or drop a `.txt`, `.dat`, `.csv`, or `.xy` file containing two numeric columns.
+2. Add a Gaussian peak and adjust its centre, amplitude, and FWHM in the right panel.
+3. Use the Bokeh plot toolbar to pan/zoom. Use the point-edit tool to move the selected peak's marker; use the other point-edit tool for the two fit-limit diamonds.
+4. Add additional components or a background. Set fitting limits.
+5. Click **Fit data** to run bounded least squares locally in your browser.
+6. Copy the generated BRIXS Python code. The generated code expects `x` and `y` to be loaded in Python separately.
 
-1. Zoom with the mouse wheel, then use the plot toolbar to pan and reset.
-2. Click the Gaussian curve (Plotly) or select the point-edit tool (Bokeh).
-3. Drag the blue Gaussian marker and check whether the curve updates.
-4. Edit FWHM in the input field.
-5. Note whether marker dragging conflicts with pan/zoom.
-6. Open browser developer tools (Console) if a library reports an error.
+## Scope and caveats
 
-This is a **technology spike**, not a replacement fitting tool. It deliberately
-omits the full component list, background handling, fit limits, and code export.
+This is an experimental, browser-only implementation. The numerical optimizer is a compact damped Gauss-Newton/Levenberg-Marquardt-style method with finite-difference Jacobian and projected bounds. It does not provide lmfit's uncertainties, expressions, constraints, reference components, or multi-spectrum fitting. A fit can converge to a local minimum, so inspect results and use sensible initial guesses.
 
-Plotly uses a CDN-pinned version 4.1.1 and BokehJS uses 3.8.0. Their APIs may
-change. The Bokeh page exercises the standalone JS plotting API and PointDrawTool;
-this interaction is more version-sensitive and needs browser verification.
+The pseudo-Voigt `mix` parameter and the linear background convention are browser-side approximations; verify generated code against the BRIXS fitting API before relying on those component types. The BokehJS API is pinned to 3.8.0 and loaded from its CDN, so the plotting interface needs internet access.
+
+All uploaded data stays in the browser; no server upload is performed by this app.
+
+## Smoke tests
+
+- Drop a two-column text file anywhere on the page; confirm point count.
+- Add a Gaussian and verify parameter fields update the red model.
+- Select the Bokeh point editing tool and drag the blue peak marker.
+- Change the fit min/max and verify dashed lines move.
+- Fit sample data and check that SSE decreases and parameter values update.
+- Copy the Python code and verify the component names/arguments against your installed BRIXS version.
